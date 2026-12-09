@@ -13,10 +13,23 @@
     nixpkgs,
     treefmt,
   }: let
+    # Flask-WTF requires WTForms 3.3, which nixpkgs ships as a separate package.
+    python3 = pkgs: let
+      self = pkgs.python3.override {
+        inherit self;
+        packageOverrides = _final: prev: {
+          wtforms = prev.wtforms_3_3;
+        };
+      };
+    in
+      self;
+
     overlay = final: prev: {
       nvr_bridge_common = prev.python3Packages.callPackage ./lib/package.nix {};
 
       nvr_bridge_gateway = prev.callPackage ./gateway/package.nix {
+        python3 = python3 prev;
+        python3Packages = (python3 prev).pkgs;
         src = nixpkgs.lib.fileset.toSource {
           root = ./gateway;
           fileset = nixpkgs.lib.fileset.unions [
@@ -28,6 +41,8 @@
       };
 
       nvr_bridge_core = prev.callPackage ./core/package.nix {
+        python3 = python3 prev;
+        python3Packages = (python3 prev).pkgs;
         src = nixpkgs.lib.fileset.toSource {
           root = ./core;
           fileset = nixpkgs.lib.fileset.unions [
@@ -99,7 +114,7 @@
     devShells = forEachSystem (
       system: let
         pkgs = importPkgs system;
-        pythonEnv = pkgs.python3.withPackages (ps:
+        pythonEnv = (python3 pkgs).withPackages (ps:
           with ps; [
             authlib
             flask
