@@ -20,6 +20,7 @@ from conftest import (
     PUBLIC_URL,
     TEST_SECRET_KEY,
     alarm_body,
+    authed,
     make_config,
     push,
     snapshot_body,
@@ -608,6 +609,58 @@ def test_notification_urls_expire_but_images_survive(tmp_path: Path, ha_recorder
     assert response.data == FAKE_JPEG
     # ... and the file was NOT deleted by URL expiry
     assert (cfg.snaps_dir / name).exists()
+
+
+def test_snaps_cache_policy_follows_the_viewer(tmp_path: Path, ha_recorder, api_key) -> None:
+    """The capability URL is never cached: anonymous fetches (and signed-in
+    users without the role) get ``no-store``.  Signed-in viewers may keep
+    the immutable image in their own browser -- ``private``, so no shared
+    cache ever holds it -- and revalidate to a 304 carrying the same
+    policy."""
+    ha_url, _recorder = ha_recorder
+    key_file, key = api_key
+    cfg = make_config(tmp_path, key_file, ha_webhook_url=ha_url, url_retention_days=1)
+    app = create_app(cfg)
+    client = app.test_client()
+    push(client, snapshot_body(), key)
+    name = stored_names(cfg, "object")[0]
+    viewer_cache_control = "private, max-age=31536000, immutable"
+
+    # anonymous: served, never cached, and still cookie-free
+    response = client.get(f"/snaps/{name}")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "Set-Cookie" not in response.headers
+    etag = response.headers["ETag"]
+    assert etag
+    assert response.headers["Last-Modified"]
+    # signed in but without the role: the anonymous policy
+    response = authed(app, roles=()).get(f"/snaps/{name}")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+
+    # a viewer: immutable, and keyed on the session cookie so a later
+    # signed-out request for the same URL misses the cache
+    viewer = authed(app)
+    response = viewer.get(f"/snaps/{name}")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == viewer_cache_control
+    assert "Cookie" in response.headers["Vary"]
+    assert response.headers["ETag"] == etag
+    # revalidation saves the bytes, not the policy
+    response = viewer.get(f"/snaps/{name}", headers={"If-None-Match": etag})
+    assert response.status_code == 304
+    assert response.data == b""
+    assert response.headers["Cache-Control"] == viewer_cache_control
+
+    # past URL_RETENTION_DAYS (anonymous access ends, see
+    # test_notification_urls_expire_but_images_survive): unchanged for viewers
+    ancient = time.time() - 3 * 86400
+    os.utime(cfg.snaps_dir / name, (ancient, ancient))
+    response = viewer.get(f"/snaps/{name}")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == viewer_cache_control
+    assert client.get(f"/snaps/{name}").status_code == 404
 
 
 # ---------------------------------------------------------------------------

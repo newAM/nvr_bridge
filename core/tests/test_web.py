@@ -313,6 +313,16 @@ def test_security_headers_on_html(client) -> None:
     assert response.headers["Cache-Control"] == "no-store"
 
 
+def test_static_files_revalidate_instead_of_redownloading(client) -> None:
+    """The blanket no-store yields to a view's own policy: the stylesheet
+    (public, validator-versioned) is kept by the browser and rechecked."""
+    response = client.get("/static/style.css")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-cache"
+    response = client.get("/static/style.css", headers={"If-None-Match": response.headers["ETag"]})
+    assert response.status_code == 304
+
+
 def test_session_cookie_flags(authed_client) -> None:
     response = authed_client.get("/events")
     cookie = response.headers.get("Set-Cookie", "")

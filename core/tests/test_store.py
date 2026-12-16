@@ -43,6 +43,17 @@ def test_live_names_and_age(tmp_path: Path) -> None:
     assert not store.exists("snap_" + "c" * 32 + "_live9.jpg")
 
 
+def test_path_enforces_the_name_rule(tmp_path: Path) -> None:
+    store = SnapshotStore(tmp_path / "snaps")
+    name = "snap_" + "d" * 32 + "_object.jpg"
+    assert store.path(name) == store.root / name
+    for bad in ("../etc/passwd", "sub/dir/file.jpg", "snap_08588_CH2_object.jpg", ""):
+        assert store.path(bad) is None
+    # the rule holds whether or not a file of that name exists on disk
+    (store.root / "notes.txt").write_bytes(b"not a snapshot")
+    assert store.path("notes.txt") is None
+
+
 def test_prune_by_age(tmp_path: Path) -> None:
     store = SnapshotStore(tmp_path / "snaps")
     old = tmp_path / "snaps" / "snap_00001_CH1_object.jpg"

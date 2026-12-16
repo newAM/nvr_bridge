@@ -378,6 +378,28 @@ in
           ).strip()
           assert status == "200", f"image {name}: expected 200, got {status}"
 
+        # the cache policy survives the reverse proxy: a signed-in viewer's
+        # browser may keep the immutable image, anonymous fetchers (the
+        # notification URL) may not, and validators make revalidation a 304
+        first_image = f"${nvrUrl}/snaps/{page_images[0]}"
+        anon_headers: str = machine.succeed(f"curl -s -D - -o /dev/null {first_image}").lower()
+        assert "cache-control: no-store" in anon_headers, anon_headers
+        viewer_headers: str = machine.succeed(
+          f"curl -s -D - -o /dev/null -b nvr_cookies.txt {first_image}"
+        ).lower()
+        assert "cache-control: private, max-age=31536000, immutable" in viewer_headers, (
+          viewer_headers
+        )
+        assert "vary: cookie" in viewer_headers, viewer_headers
+        etag_match = re.search(r"^etag: (\S+)", viewer_headers, re.MULTILINE)
+        assert etag_match, viewer_headers
+        etag = etag_match.group(1)
+        status = machine.succeed(
+          f"curl -s -o /dev/null -w '%{{http_code}}' -b nvr_cookies.txt"
+          f" -H 'If-None-Match: {etag}' {first_image}"
+        ).strip()
+        assert status == "304", f"expected 304 for a revalidated image, got: {status}"
+
       with subtest("Events list shows the cluster"):
         events_html: str = machine.succeed(
           "curl -sSf -b nvr_cookies.txt ${nvrUrl}/events"

@@ -13,7 +13,7 @@ import json
 import logging
 from datetime import timedelta
 
-from flask import Flask, Response, abort, jsonify, request
+from flask import Flask, Response, abort, jsonify, request, send_file
 from flask_session import Session
 from flask_wtf.csrf import CSRFProtect
 from nvr_common import MAX_BODY_BYTES, HttpForwarder, load_api_key
@@ -29,6 +29,14 @@ from nvr_core.web import create_web_blueprint
 
 ROBOTS_TXT = "User-agent: *\nDisallow: /\n"
 """Served so crawlers stay out of the snapshots."""
+
+VIEWER_CACHE_CONTROL = "private, max-age=31536000, immutable"
+"""Cache policy for snapshots served to signed-in viewers.  A snapshot's
+name never outlives its content (written once, never modified), its
+URL is immutable and the viewer's browser may keep it.
+``private`` keeps shared caches such as nginx out of it.
+Anonymous fetches (the capability URL, within URL_RETENTION_DAYS) stay
+``no-store``: nothing outlives the capability."""
 
 csrf = CSRFProtect()
 
@@ -184,18 +192,25 @@ def create_app(
     # -- viewer routes: the smallest surface the phone notifications need ----
     @app.get("/snaps/<name>")
     def snaps(name: str) -> Response:
-        data = store.read(name)  # only flat generated snap_* names pass
-        if data is None:
+        path = store.path(name)  # only flat generated snap_* names pass
+        if path is None or not path.is_file():
             abort(404)
+        user = current_user()
+        viewer = user is not None and app.config["USER_ROLE"] in user.get("roles", [])
         # The unguessable URL is the credential, but only for a short
         # window: after URL_RETENTION_DAYS anonymous access ends, while
-        # signed-in users keep the image until EVENT_RETENTION_DAYS prunes
+        # signed-in viewers keep the image until EVENT_RETENTION_DAYS prunes
         # the event and its files.
-        if store.age_days(name) > config.url_retention_days:
-            user = current_user()
-            if user is None or app.config["USER_ROLE"] not in user.get("roles", []):
-                abort(404)
-        return Response(data, mimetype="image/jpeg")
+        if store.age_days(name) > config.url_retention_days and not viewer:
+            abort(404)
+        # send_file adds the ETag/Last-Modified validators and answers
+        # If-None-Match / If-Modified-Since with a 304.
+        try:
+            response = send_file(path, mimetype="image/jpeg", conditional=True)
+        except OSError:  # pruned between the check above and the open
+            abort(404)
+        response.headers["Cache-Control"] = VIEWER_CACHE_CONTROL if viewer else "no-store"
+        return response
 
     @app.get("/robots.txt")
     def robots() -> Response:
@@ -236,9 +251,10 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         # Legacy framing protection for pre-CSP browsers.
         response.headers["X-Frame-Options"] = "DENY"
-        # Snapshot URLs are capabilities: never cache them (or anything
-        # else) in browsers or proxies.
-        response.headers["Cache-Control"] = "no-store"
+        # Per-user pages and the capability URLs are never stored in
+        # browsers or proxies.  Views carrying their own policy (snapshots,
+        # static files) set the header first.
+        response.headers.setdefault("Cache-Control", "no-store")
         # Event URLs must not leak to third-party sites via Referer.
         response.headers["Referrer-Policy"] = "same-origin"
         # Deny access to unused sensitive browser APIs.

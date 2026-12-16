@@ -30,21 +30,29 @@ class SnapshotStore:
         tmp.write_bytes(data)
         tmp.replace(self.root / name)
 
-    def read(self, name: str) -> bytes | None:
-        """Read a snapshot file; only flat generated ``snap_*.jpg`` names pass."""
+    def path(self, name: str) -> Path | None:
+        """The file a snapshot is stored at, or None unless ``name`` is a
+        flat generated ``snap_*.jpg`` name: the one rule every lookup
+        applies, so a caller holding a returned path knows it passed."""
         if name != Path(name).name or not SNAP_NAME_RE.fullmatch(name):
             return None
+        return self.root / name
+
+    def read(self, name: str) -> bytes | None:
+        """Read a snapshot file; only flat generated ``snap_*.jpg`` names pass."""
+        path = self.path(name)
+        if path is None:
+            return None
         try:
-            return (self.root / name).read_bytes()
+            return path.read_bytes()
         except OSError:
             return None
 
     def exists(self, name: str) -> bool:
         """Whether a stored snapshot is still present (name rules as in
         :meth:`read`)."""
-        if name != Path(name).name or not SNAP_NAME_RE.fullmatch(name):
-            return False
-        return (self.root / name).is_file()
+        path = self.path(name)
+        return path is not None and path.is_file()
 
     def age_days(self, name: str) -> float:
         """Age of a stored snapshot in days (``float("inf")`` if absent).
@@ -52,8 +60,11 @@ class SnapshotStore:
         The file mtime is set at capture time and survives the atomic
         rename used by :meth:`save`, so it is the age of the image.
         """
+        path = self.path(name)
+        if path is None:
+            return float("inf")
         try:
-            mtime = (self.root / name).stat().st_mtime
+            mtime = path.stat().st_mtime
         except OSError:
             return float("inf")
         return (time.time() - mtime) / 86400
